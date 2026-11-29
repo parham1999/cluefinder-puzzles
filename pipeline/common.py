@@ -6,6 +6,7 @@ import puzzlecrypt as pc
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STATE = os.path.join(ROOT, "state/puzzles.json")
 TG_STATE = os.path.join(ROOT, "state/telegram.json")
+DECISIONS = os.path.join(ROOT, "state/decisions.json")   # written ONLY by the review bot
 FEED = os.path.join(ROOT, "feed/puzzles.json")
 
 EPOCH = dt.date(2026, 11, 1)           # day 1 (must match the app's DailySchedule.EPOCH)
@@ -69,8 +70,23 @@ def clean_pem(raw: str) -> str:
 
 
 # ── state ───────────────────────────────────────────────────────────────────────
+def load_decisions():
+    return json.load(open(DECISIONS, encoding="utf-8")) if os.path.exists(DECISIONS) else {}
+
+
+def save_decisions(d):
+    json.dump(d, open(DECISIONS, "w", encoding="utf-8"), ensure_ascii=False, indent=1, sort_keys=True)
+
+
 def load_state():
-    return json.load(open(STATE, encoding="utf-8"))
+    """puzzles.json (written by the generator) with the bot's decisions applied on top."""
+    s = json.load(open(STATE, encoding="utf-8"))
+    dec = load_decisions()
+    for e in s["entries"]:
+        d = dec.get(f"{e['day']}:{e['rev']}")
+        if d:
+            e.update(status=d["status"], by=d.get("by"), decided=d.get("at"))
+    return s
 
 
 def save_state(s):
@@ -97,11 +113,15 @@ def publish(state, priv) -> bool:
     """Writes feed/puzzles.json with every approved online day. Returns True if it changed."""
     entries = [{k: e[k] for k in ("day", "rev", "id", "n", "c")}
                for e in current(state).values() if e["status"] == "approved" and e["day"] > state["bundled_last_day"]]
-    key = sorted((e["day"], e["rev"]) for e in entries)
-    if os.path.exists(FEED) and state.get("feed_key") == key:
-        return False
+    key = sorted([e["day"], e["rev"]] for e in entries)
+    if os.path.exists(FEED):
+        try:
+            old = json.loads(pc.unb64(json.load(open(FEED))["payload"]))
+            if sorted([e["day"], e["rev"]] for e in old["puzzles"]) == key:
+                return False
+        except Exception:
+            pass
     json.dump(pc.sign_envelope(priv, entries), open(FEED, "w"), separators=(",", ":"))
-    state["feed_key"] = key
     return True
 
 

@@ -257,9 +257,7 @@ def main():
             state["entries"].append(entry)
             save_state(state)          # save after every puzzle: a crash never loses work
         print(f"added {len(puzzles)} puzzles")
-    review.auto_approve(state)
-    publish(state, priv)
-    save_state(state)
+    save_state(state)   # approvals and the published feed are the review bot's job
 
 
 if __name__ == "__main__":

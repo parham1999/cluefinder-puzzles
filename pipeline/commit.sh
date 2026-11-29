@@ -3,7 +3,7 @@
 set -e
 git config user.name "cluefinder-bot"
 git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-git add -A state feed
+git add state/puzzles.json
 if git diff --cached --quiet; then echo "nothing to save"; exit 0; fi
 FEED_CHANGED=$(git diff --cached --name-only | grep -c '^feed/' || true)
 git commit -q -m "$1"
