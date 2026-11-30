@@ -265,14 +265,14 @@ def main():
                      "content": {"fa": p["fa"], "en": p["en"]}}
             entry = pc.encrypt_puzzle(master, day, rev, plain)
             entry.update(status="pending", created=int(time.time()))
-            msg = review.send_for_review(entry, plain)
-            entry["tg"] = msg
             state["entries"].append(entry)
             save_state(state)          # save after every puzzle: a crash never loses work
-            print(f"added day {day}: {p['en']['answer']}")
-            # Push right away, so the review bot already knows this puzzle when its buttons are pressed.
+            # Push BEFORE sending to Telegram, so the review buttons work from the first second.
             if os.environ.get("GITHUB_ACTIONS") and not os.environ.get("DRY_RUN"):
                 subprocess.run(["bash", "pipeline/commit.sh", f"puzzle {day}"])
+            entry["tg"] = review.send_for_review(entry, plain)
+            save_state(state)
+            print(f"added day {day}: {p['en']['answer']}")
         puzzles = make_puzzles(count, state, master, add)
         print(f"added {len(puzzles)} puzzles")
     save_state(state)   # approvals and the published feed are the review bot's job

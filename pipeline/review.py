@@ -60,8 +60,9 @@ def send_for_review(entry, plain):
     return r.get("result", {}).get("message_id") if r.get("ok") else None
 
 
-STATUS_LINE = {"approved": "✅ تأیید شد", "rejected": "❌ رد شد — یک معمای تازه جایش ساخته می‌شود.",
-               "auto": "✅ خودکار تأیید شد (بدون بررسی)"}
+STATUS_LINE = {"approved": "✅ تأیید شد (تا قبل از روزش می‌توانی نظرت را عوض کنی)",
+               "rejected": "❌ رد شد — یک معمای تازه جایش ساخته می‌شود. (تا قبل از روزش می‌توانی نظرت را عوض کنی)",
+               "auto": "✅ خودکار تأیید شد (بدون بررسی؛ هنوز می‌توانی ردش کنی)"}
 
 
 def git(*args):
@@ -81,25 +82,36 @@ class Bot:
     def find(self, day, rev):
         return next((e for e in self.state["entries"] if e["day"] == day and e["rev"] == rev), None)
 
-    def decide(self, day, rev, status, by):
-        """Records a decision; returns (entry or None, changed?)."""
+    def decide(self, day, rev, status, by, message_id=None):
+        """Records a decision (it can be changed later, until the puzzle's day).
+        Returns (entry or None, result) — result is "ok", "same", "locked" or "missing"."""
         e = self.find(day, rev)
         if e is None:                      # a brand-new puzzle not pulled yet
             self.pull()
             e = self.find(day, rev)
             if e is None:
-                return None, False
+                return None, "missing"
+        if by != "auto" and day <= today_day():
+            return e, "locked"             # already shown to players
         key = f"{day}:{rev}"
-        if self.dec.get(key, {}).get("status") == status:
-            return e, False
+        if self.dec.get(key, {}).get("status") == status and e.get("status") == status:
+            return e, "same"
         self.dec[key] = {"status": status, "by": by, "at": int(time.time())}
         e.update(status=status, by=by)
         self.dirty = True
-        if e.get("tg"):
+        mid = e.get("tg") or message_id
+        if mid:
             plain = pc.decrypt_entry(self.master, e)
             line = STATUS_LINE["auto" if by == "auto" else status]
-            tg("editMessageText", chat_id=chat_id(), message_id=e["tg"], text=review_text(e, plain, line), parse_mode="HTML")
-        return e, True
+            # Buttons stay, so a wrong tap can be undone.
+            tg("editMessageText", chat_id=chat_id(), message_id=mid, text=review_text(e, plain, line),
+               parse_mode="HTML", reply_markup=buttons(e))
+        return e, "ok"
+
+    def replacement_of(self, e):
+        """A newer puzzle made for the same day after this one was rejected (if any)."""
+        return next((x for x in self.state["entries"] if x["day"] == e["day"] and x["rev"] > e["rev"]
+                     and x["status"] != "rejected"), None)
 
     def auto_approve(self):
         now = time.time()
@@ -130,11 +142,24 @@ class Bot:
                 tg("answerCallbackQuery", callback_query_id=q["id"])
                 return
             status = "approved" if m.group(1) == "a" else "rejected"
-            # Answer Telegram first, so the button never hangs.
-            tg("answerCallbackQuery", callback_query_id=q["id"], text="✅ تأیید شد" if status == "approved" else "❌ رد شد")
-            e, _ = self.decide(int(m.group(2)), int(m.group(3)), status, "owner")
-            if e is None:
-                tg("sendMessage", chat_id=chat_id(), text="این معما هنوز آماده نشده؛ یکی دو دقیقه دیگر دوباره دکمه را بزن.")
+            # Decide FIRST, then tell the truth about what happened.
+            e, res = self.decide(int(m.group(2)), int(m.group(3)), status, "owner",
+                                 message_id=q.get("message", {}).get("message_id"))
+            if res == "missing":
+                note = "⏳ این معما هنوز روی سرور ثبت نشده. یک دقیقه دیگر دوباره بزن."
+            elif res == "locked":
+                note = "🔒 روز این معما رسیده و به بازیکن‌ها نشان داده شده؛ دیگر قابل تغییر نیست."
+            elif res == "same":
+                note = "همین الان هم " + ("تأیید" if status == "approved" else "رد") + " شده است."
+            else:
+                note = "✅ تأیید شد" if status == "approved" else "❌ رد شد"
+            tg("answerCallbackQuery", callback_query_id=q["id"], text=note, show_alert=res in ("missing", "locked"))
+            if res == "ok" and status == "approved":
+                rep = self.replacement_of(e)
+                if rep:
+                    tg("sendMessage", chat_id=chat_id(), text=(
+                        f"ℹ️ برای روز {fa_digits(e['day'])} قبلاً یک معمای جایگزین ساخته شده بود. "
+                        f"اگر می‌خواهی همین معما بماند، معمای جایگزین را رد کن (یا بنویس «رد {fa_digits(e['day'])}»)."))
         elif "message" in u:
             msg = u["message"]
             if str(msg.get("chat", {}).get("id")) != chat_id():
@@ -146,8 +171,10 @@ class Bot:
                 live = current(self.state).get(day)
                 if live:
                     status = "rejected" if m.group(1).lower() in ("رد", "reject") else "approved"
-                    self.decide(day, live["rev"], status, "owner")
-                    tg("sendMessage", chat_id=chat_id(), text=f"معمای {fa_digits(day)}: {'رد شد ❌' if status == 'rejected' else 'تأیید شد ✅'}")
+                    _, res = self.decide(day, live["rev"], status, "owner")
+                    txt = ("🔒 روز این معما رسیده؛ دیگر قابل تغییر نیست." if res == "locked"
+                           else f"معمای {fa_digits(day)}: {'رد شد ❌' if status == 'rejected' else 'تأیید شد ✅'}")
+                    tg("sendMessage", chat_id=chat_id(), text=txt)
                 else:
                     tg("sendMessage", chat_id=chat_id(), text=f"معمای شمارهٔ {fa_digits(day)} پیدا نشد.")
             elif text in ("/start", "/status", "وضعیت"):
