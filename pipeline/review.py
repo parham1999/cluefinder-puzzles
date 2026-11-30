@@ -119,18 +119,44 @@ class Bot:
             if e["status"] == "pending" and e.get("created") and now >= publish_time(e):
                 self.decide(e["day"], e["rev"], "approved", "auto")
 
+    def ready_until(self, include_pending=False):
+        """Last day the app can show, with no gap from today (bundled in the app + approved online)."""
+        cur = current(self.state)
+        ok = ("approved", "bundled") + (("pending",) if include_pending else ())
+        d = today_day()
+        while d + 1 <= self.state["bundled_last_day"] or (cur.get(d + 1) or {}).get("status") in ok:
+            d += 1
+        return d
+
+    def short_status(self):
+        d = self.ready_until()
+        return f"📦 اپ تا {jalali(day_date(d))} معما دارد ({fa_digits(d - today_day())} روز)"
+
     def status_text(self):
         cur = current(self.state)
         online = [e for d, e in cur.items() if d > self.state["bundled_last_day"]]
         pend = sum(e["status"] == "pending" for e in online)
-        appr = sum(e["status"] == "approved" for e in online)
+        appr = sum(e["status"] == "approved" and e["day"] > today_day() for e in online)
+        bundled_left = max(0, self.state["bundled_last_day"] - today_day())
+        ready = self.ready_until()
+        maybe = self.ready_until(include_pending=True)
         last = max(cur) if cur else 0
-        return (f"📊 وضعیت معماها\n"
-                f"امروز: معمای {fa_digits(today_day())}\n"
-                f"ساخته‌شده تا: معمای {fa_digits(last)} ({jalali(day_date(last))})\n"
-                f"منتشرشده (آنلاین): {fa_digits(appr)}\n"
-                f"در انتظار بررسی: {fa_digits(pend)}\n\n"
-                f"برای رد: دکمهٔ ❌ زیر معما، یا بنویس «رد ۱۲۳»")
+        lines = [
+            "📊 وضعیت معماها",
+            f"امروز: معمای {fa_digits(today_day())} ({jalali(day_date(today_day()))})",
+            "",
+            f"✅ اپ تا <b>{jalali(day_date(ready))}</b> معما دارد",
+            f"   یعنی {fa_digits(ready - today_day())} روز آینده، بدون جای خالی",
+            f"   (داخل خود اپ: {fa_digits(bundled_left)} · تأییدشدهٔ آنلاین: {fa_digits(appr)})",
+            "",
+            f"⏳ در انتظار بررسی تو: {fa_digits(pend)}",
+        ]
+        if maybe > ready:
+            lines.append(f"   اگر این‌ها هم تأیید شوند: تا {jalali(day_date(maybe))}")
+        lines += [f"🛠 ساخته‌شده تا: معمای {fa_digits(last)} ({jalali(day_date(last))})", "",
+                  "برای وضعیت: دکمهٔ «📊 وضعیت» پایین صفحه",
+                  "برای رد یا تأیید با شماره: بنویس «رد ۱۲۳» یا «تأیید ۱۲۳»"]
+        return "\n".join(lines)
 
     def handle(self, u):
         self.tgs["offset"] = u["update_id"] + 1
@@ -152,7 +178,7 @@ class Bot:
             elif res == "same":
                 note = "همین الان هم " + ("تأیید" if status == "approved" else "رد") + " شده است."
             else:
-                note = "✅ تأیید شد" if status == "approved" else "❌ رد شد"
+                note = ("✅ تأیید شد" if status == "approved" else "❌ رد شد") + "\n" + self.short_status()
             tg("answerCallbackQuery", callback_query_id=q["id"], text=note, show_alert=res in ("missing", "locked"))
             if res == "ok" and status == "approved":
                 rep = self.replacement_of(e)
@@ -173,12 +199,13 @@ class Bot:
                     status = "rejected" if m.group(1).lower() in ("رد", "reject") else "approved"
                     _, res = self.decide(day, live["rev"], status, "owner")
                     txt = ("🔒 روز این معما رسیده؛ دیگر قابل تغییر نیست." if res == "locked"
-                           else f"معمای {fa_digits(day)}: {'رد شد ❌' if status == 'rejected' else 'تأیید شد ✅'}")
+                           else f"معمای {fa_digits(day)}: {'رد شد ❌' if status == 'rejected' else 'تأیید شد ✅'}\n" + self.short_status())
                     tg("sendMessage", chat_id=chat_id(), text=txt)
                 else:
                     tg("sendMessage", chat_id=chat_id(), text=f"معمای شمارهٔ {fa_digits(day)} پیدا نشد.")
-            elif text in ("/start", "/status", "وضعیت"):
-                tg("sendMessage", chat_id=chat_id(), text=self.status_text())
+            elif text in ("/start", "/status", "وضعیت", "📊 وضعیت"):
+                tg("sendMessage", chat_id=chat_id(), text=self.status_text(), parse_mode="HTML",
+                   reply_markup={"keyboard": [[{"text": "📊 وضعیت"}]], "resize_keyboard": True, "is_persistent": True})
 
     def save(self, publish_feed=True):
         save_decisions(self.dec)
