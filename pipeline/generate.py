@@ -3,7 +3,8 @@ sends each one to the owner's review bot on Telegram.
 
 Runs daily on GitHub Actions (see .github/workflows/generate.yml).
 """
-import json, os, random, re, sys, time, urllib.error
+import json
+import subprocess, os, random, re, sys, time, urllib.error
 
 sys.path.insert(0, os.path.dirname(__file__))
 import puzzlecrypt as pc
@@ -269,6 +270,9 @@ def main():
             state["entries"].append(entry)
             save_state(state)          # save after every puzzle: a crash never loses work
             print(f"added day {day}: {p['en']['answer']}")
+            # Push right away, so the review bot already knows this puzzle when its buttons are pressed.
+            if os.environ.get("GITHUB_ACTIONS") and not os.environ.get("DRY_RUN"):
+                subprocess.run(["bash", "pipeline/commit.sh", f"puzzle {day}"])
         puzzles = make_puzzles(count, state, master, add)
         print(f"added {len(puzzles)} puzzles")
     save_state(state)   # approvals and the published feed are the review bot's job

@@ -134,7 +134,7 @@ class Bot:
             tg("answerCallbackQuery", callback_query_id=q["id"], text="✅ تأیید شد" if status == "approved" else "❌ رد شد")
             e, _ = self.decide(int(m.group(2)), int(m.group(3)), status, "owner")
             if e is None:
-                tg("sendMessage", chat_id=chat_id(), text="این معما پیدا نشد (شاید قبلاً جایگزین شده).")
+                tg("sendMessage", chat_id=chat_id(), text="این معما هنوز آماده نشده؛ یکی دو دقیقه دیگر دوباره دکمه را بزن.")
         elif "message" in u:
             msg = u["message"]
             if str(msg.get("chat", {}).get("id")) != chat_id():
