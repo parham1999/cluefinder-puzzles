@@ -63,6 +63,14 @@ def models_for(pv, key):
     return out
 
 
+# Stop starting new AI calls after this many seconds, so the run always ends (and saves) in time.
+DEADLINE = time.time() + int(os.environ.get("TIME_BUDGET", "1500"))
+
+
+def out_of_time():
+    return time.time() > DEADLINE
+
+
 def ask(messages, temperature=0.9):
     """Asks the free AI providers in order (several models each) until one answers with valid JSON."""
     if os.environ.get("MOCK_MODEL"):
@@ -75,11 +83,13 @@ def ask(messages, temperature=0.9):
             continue
         for model in models_for(pv, key):
             for attempt in range(2):
+                if out_of_time():
+                    raise RuntimeError("time budget used up")
                 try:
                     r = http_json(pv["base"] + "/chat/completions",
                                   {"model": model, "messages": messages, "temperature": temperature,
                                    "response_format": {"type": "json_object"}},
-                                  headers={"Authorization": f"Bearer {key}"}, timeout=240)
+                                  headers={"Authorization": f"Bearer {key}"}, timeout=100)
                     content = r["choices"][0]["message"]["content"] or ""
                     content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content.strip())
                     try:
@@ -178,12 +188,12 @@ def validate(p, known_tags, master):
     return errs
 
 
-def make_puzzles(count, state, master):
+def make_puzzles(count, state, master, on_good):
     existing = [pc.decrypt_entry(master, e) for e in current(state).values()]
     known_tags = set(state.get("answer_tags", []))
     avoid = [x["content"]["en"]["answer"] for x in existing][-400:]
     made, tries = [], 0
-    while len(made) < count and tries < count // BATCH + 6:
+    while len(made) < count and tries < count // BATCH + 6 and not out_of_time():
         tries += 1
         n = min(BATCH, count - len(made))
         cats = random.sample(CATEGORIES, k=min(n + 2, len(CATEGORIES)))
@@ -218,6 +228,8 @@ def make_puzzles(count, state, master):
                 made.append(g)
                 for a in g["en"]["accepted"] + g["fa"]["accepted"]:
                     known_tags.add(answer_tag(master, a))
+                state["answer_tags"] = sorted(known_tags)
+                on_good(g)             # saved + sent for review right away
     state["answer_tags"] = sorted(known_tags)
     return made
 
@@ -244,8 +256,8 @@ def main():
     count = min(need, MAX_PER_RUN)
     print(f"today=day {today_day()}, stocked to day {max(taken)}, missing {need}, making {count}")
     if count > 0:
-        puzzles = make_puzzles(count, state, master)
-        for day, p in zip(free_days(state, len(puzzles)), puzzles):
+        def add(p):
+            day = free_days(state, 1)[0]
             rev = 1 + max([e["rev"] for e in state["entries"] if e["day"] == day] or [-1])
             pid = f"g{day}r{rev}"
             plain = {"id": pid, "category": p["category"], "difficulty": p["difficulty"],
@@ -256,6 +268,8 @@ def main():
             entry["tg"] = msg
             state["entries"].append(entry)
             save_state(state)          # save after every puzzle: a crash never loses work
+            print(f"added day {day}: {p['en']['answer']}")
+        puzzles = make_puzzles(count, state, master, add)
         print(f"added {len(puzzles)} puzzles")
     save_state(state)   # approvals and the published feed are the review bot's job
 
