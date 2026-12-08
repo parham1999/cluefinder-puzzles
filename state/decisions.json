@@ -593,5 +593,10 @@
   "at": 1796736542,
   "by": "owner",
   "status": "approved"
+ },
+ "204:0": {
+  "at": 1796736546,
+  "by": "owner",
+  "status": "rejected"
  }
 }
