@@ -124,7 +124,10 @@ Quality rules:
 - Clues are written in first person ("I …") like the examples, max ~140 characters each.
 - Persian must be natural, fluent, standard Persian (use ی and ک, not ي/ك; use half-space (ZWNJ) in «می‌», «ها», «ترین» etc.).
   It is NOT a word-by-word translation: write it as a native Persian writer would.
-- "accepted" lists common alternative spellings/names a player might type (same language), always including the answer itself.
+- EVERY ANSWER IS ONE SINGLE WORD, in both languages: no spaces, no hyphens, and in Persian no half-space (ZWNJ).
+  Good: «فیل» / "Elephant", «تلسکوپ» / "Telescope". Bad: «رعد و برق», «فانوس دریایی», «کتاب‌خانه», "Ice cream", "Graham Bell".
+  If the natural Persian or English name has two words, choose a different answer.
+- "accepted" lists common alternative spellings/names a player might type (same language), always including the answer itself; every one of them is also a single word.
 - The explanation is 1–2 interesting sentences.
 - Answers must be known to a typical Iranian teenager or adult. Mix difficulty: 1 easy, 2 medium, 3 hard.
 
@@ -165,7 +168,11 @@ def validate(p, known_tags, master):
             errs.append(f"{lang}: needs 5 clues"); continue
         if not str(L.get("answer", "")).strip() or not str(L.get("explanation", "")).strip():
             errs.append(f"{lang}: empty answer/explanation"); continue
-        L["accepted"] = list(dict.fromkeys([L["answer"]] + [a for a in L.get("accepted", []) if isinstance(a, str) and a.strip()]))
+        L["answer"] = str(L["answer"]).strip()
+        if not single_word(L["answer"]):
+            errs.append(f"{lang}: answer is not one word ({L['answer']})"); continue
+        L["accepted"] = list(dict.fromkeys([L["answer"]] + [a.strip() for a in L.get("accepted", [])
+                                                           if isinstance(a, str) and single_word(a.strip())]))
         text = " ".join(clues + [L["explanation"], L["answer"]])
         if lang == "fa" and re.search("[يك]", text):
             L.update(json.loads(json.dumps(L).replace("ي", "ی").replace("ك", "ک")))
@@ -187,6 +194,11 @@ def validate(p, known_tags, master):
         if answer_tag(master, a) in known_tags:
             errs.append(f"duplicate answer"); break
     return errs
+
+
+def single_word(a):
+    """One word only: no space, no half-space (ZWNJ), no hyphen or other joiner."""
+    return bool(a) and not re.search(r"[\s\u200c\u200d\u00a0\-‐–—_/.&']", a)
 
 
 def make_puzzles(count, state, master, on_good):
@@ -267,11 +279,9 @@ def main():
             entry.update(status="pending", created=int(time.time()))
             state["entries"].append(entry)
             save_state(state)          # save after every puzzle: a crash never loses work
-            # Push BEFORE sending to Telegram, so the review buttons work from the first second.
+            # Not sent to Telegram now: the review bot sends everything once a month (see review.py).
             if os.environ.get("GITHUB_ACTIONS") and not os.environ.get("DRY_RUN"):
                 subprocess.run(["bash", "pipeline/commit.sh", f"puzzle {day}"])
-            entry["tg"] = review.send_for_review(entry, plain)
-            save_state(state)
             print(f"added day {day}: {p['en']['answer']}")
         puzzles = make_puzzles(count, state, master, add)
         print(f"added {len(puzzles)} puzzles")

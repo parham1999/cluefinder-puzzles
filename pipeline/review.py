@@ -22,9 +22,17 @@ PUBLISH_EVERY = 1800      # re-check automatic approvals every 30 minutes
 
 
 # ── message text ───────────────────────────────────────────────────────────────
+# Monthly batch: new puzzles are sent for review once a month, on this day, from this hour (UTC).
+BATCH_DAY = int(os.environ.get("BATCH_DAY", "15"))
+BATCH_HOUR_UTC = 8          # 08:30 UTC = 12:00 Tehran
+BATCH_MINUTE_UTC = 30
+
+
 def publish_time(e):
-    """Unreviewed puzzles go live after REVIEW_DAYS, or 3 days before their date if that is sooner."""
-    by_review = e["created"] + REVIEW_DAYS * 86400
+    """Unreviewed puzzles go live REVIEW_DAYS after they were sent to you,
+    or 3 days before their date if that is sooner (never before they were sent, unless the date is that close)."""
+    sent = e.get("sent") or (e["created"] if e.get("tg") else None)
+    by_review = sent + REVIEW_DAYS * 86400 if sent else float("inf")
     by_day = int(dt.datetime.combine(day_date(e["day"]), dt.time(), dt.timezone.utc).timestamp()) - 3 * 86400
     return min(by_review, by_day)
 
@@ -77,7 +85,52 @@ class Bot:
         self.state = load_state()
         self.dec = load_decisions()
         self.tgs = load_tg()
+        self.tgs.setdefault("msgs", {})
+        self.apply_msgs()
         self.dirty = False
+
+    def apply_msgs(self):
+        """Telegram message ids of the monthly batch live in telegram.json (the bot's own file)."""
+        for e in self.state["entries"]:
+            m = self.tgs["msgs"].get(f"{e['day']}:{e['rev']}")
+            if m:
+                e["tg"], e["sent"] = m
+
+    def batch_due(self, now=None):
+        t = dt.datetime.fromtimestamp(now or time.time(), dt.timezone.utc)
+        return (t.day == BATCH_DAY and (t.hour, t.minute) >= (BATCH_HOUR_UTC, BATCH_MINUTE_UTC)
+                and self.tgs.get("last_batch") != t.strftime("%Y-%m"))
+
+    def send_batch(self):
+        """Sends every puzzle that hasn't been sent yet, in date order — once a month."""
+        self.pull()
+        todo = sorted((e for e in current(self.state).values() if e["status"] == "pending" and not e.get("tg")),
+                      key=lambda e: e["day"])
+        self.tgs["last_batch"] = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m")
+        if not todo:
+            tg("sendMessage", chat_id=chat_id(), text="📬 بستهٔ ماهانه: این ماه معمای تازه‌ای برای بررسی نیست.")
+            self.dirty = True
+            return
+        tg("sendMessage", chat_id=chat_id(), text=(
+            f"📬 بستهٔ ماهانهٔ معماها رسید: {fa_digits(len(todo))} معما\n"
+            f"هر کدام را که نخواهی رد کن؛ بقیه {fa_digits(REVIEW_DAYS)} روز بعد خودکار تأیید می‌شوند."))
+        for e in todo:
+            plain = pc.decrypt_entry(self.master, e)
+            for _ in range(5):
+                res = tg("sendMessage", chat_id=chat_id(), text=review_text(e, plain), parse_mode="HTML",
+                         reply_markup=buttons(e))
+                if res.get("ok"):
+                    mid = res["result"]["message_id"]
+                    e["tg"], e["sent"] = mid, int(time.time())
+                    self.tgs["msgs"][f"{e['day']}:{e['rev']}"] = [mid, e["sent"]]
+                    break
+                m = re.search(r'"retry_after":\s*(\d+)', str(res.get("description", "")))
+                time.sleep(int(m.group(1)) + 1 if m else 5)
+            time.sleep(1.1)                # Telegram allows about one message a second
+            self.dirty = True
+            if len(self.tgs["msgs"]) % 25 == 0:
+                self.save(publish_feed=False)
+        tg("sendMessage", chat_id=chat_id(), text=self.status_text(), parse_mode="HTML")
 
     def find(self, day, rev):
         return next((e for e in self.state["entries"] if e["day"] == day and e["rev"] == rev), None)
@@ -135,7 +188,7 @@ class Bot:
     def status_text(self):
         cur = current(self.state)
         online = [e for d, e in cur.items() if d > self.state["bundled_last_day"]]
-        pend = sum(e["status"] == "pending" for e in online)
+        pend = sum(e["status"] == "pending" and bool(e.get("tg")) for e in online)
         appr = sum(e["status"] == "approved" and e["day"] > today_day() for e in online)
         bundled_left = max(0, self.state["bundled_last_day"] - today_day())
         ready = self.ready_until()
@@ -153,6 +206,8 @@ class Bot:
         ]
         if maybe > ready:
             lines.append(f"   اگر این‌ها هم تأیید شوند: تا {jalali(day_date(maybe))}")
+        unsent = sum(e["status"] == "pending" and not e.get("tg") for e in online)
+        lines.append(f"📬 آمادهٔ ارسال در بستهٔ ماهانهٔ بعدی ({fa_digits(BATCH_DAY)} هر ماه): {fa_digits(unsent)}")
         lines += [f"🛠 ساخته‌شده تا: معمای {fa_digits(last)} ({jalali(day_date(last))})", "",
                   "برای وضعیت: دکمهٔ «📊 وضعیت» پایین صفحه",
                   "برای رد یا تأیید با شماره: بنویس «رد ۱۲۳» یا «تأیید ۱۲۳»"]
@@ -235,6 +290,7 @@ class Bot:
             self.save(publish_feed=False)
         git("pull", "-q", "--rebase", "origin", "main")
         self.state = load_state()
+        self.apply_msgs()
 
 
 def main():
@@ -255,6 +311,8 @@ def main():
                 print("update failed:", ex)
         if not r.get("ok"):
             time.sleep(10)
+        if bot.batch_due():
+            bot.send_batch()
         if bot.dirty or time.time() - last_publish > PUBLISH_EVERY:
             bot.auto_approve()
             bot.save()
