@@ -111,13 +111,17 @@ def current(state):
 
 def publish(state, priv) -> bool:
     """Writes feed/puzzles.json with every approved online day. Returns True if it changed."""
+    # Online puzzles that are approved, plus bundled days that got forgiving spellings
+    # (same revision: the app prefers the online copy when its revision is not lower).
     entries = [{k: e[k] for k in ("day", "rev", "id", "n", "c")}
-               for e in current(state).values() if e["status"] == "approved" and e["day"] > state["bundled_last_day"]]
-    key = sorted([e["day"], e["rev"]] for e in entries)
+               for e in current(state).values()
+               if (e["status"] == "approved" and e["day"] > state["bundled_last_day"])
+               or (e["status"] == "bundled" and e.get("enriched") and e["day"] > today_day())]
+    key = sorted([e["day"], e["rev"], e["c"][:24]] for e in entries)
     if os.path.exists(FEED):
         try:
             old = json.loads(pc.unb64(json.load(open(FEED))["payload"]))
-            if sorted([e["day"], e["rev"]] for e in old["puzzles"]) == key:
+            if sorted([e["day"], e["rev"], e["c"][:24]] for e in old["puzzles"]) == key:
                 return False
         except Exception:
             pass

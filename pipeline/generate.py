@@ -8,6 +8,7 @@ import subprocess, os, random, re, sys, time, urllib.error
 
 sys.path.insert(0, os.path.dirname(__file__))
 import puzzlecrypt as pc
+import variants
 from common import *  # noqa: F401,F403
 import review
 
@@ -76,6 +77,8 @@ def ask(messages, temperature=0.9):
     """Asks the free AI providers in order (several models each) until one answers with valid JSON."""
     if os.environ.get("MOCK_MODEL"):
         mock = json.load(open(os.environ["MOCK_MODEL"]))
+        if messages[0]["content"] == ENRICH_SYSTEM:
+            return mock.get("enrich", {"items": []})
         return mock["censor"] if "(censor)" in messages[0]["content"] else mock["gen"]
     last = "no AI provider key set (GEMINI_API_KEY / GROQ_API_KEY)"
     for pv in PROVIDERS:
@@ -124,10 +127,8 @@ Quality rules:
 - Clues are written in first person ("I …") like the examples, max ~140 characters each.
 - Persian must be natural, fluent, standard Persian (use ی and ک, not ي/ك; use half-space (ZWNJ) in «می‌», «ها», «ترین» etc.).
   It is NOT a word-by-word translation: write it as a native Persian writer would.
-- EVERY ANSWER IS ONE SINGLE WORD, in both languages: no spaces, no hyphens, and in Persian no half-space (ZWNJ).
-  Good: «فیل» / "Elephant", «تلسکوپ» / "Telescope". Bad: «رعد و برق», «فانوس دریایی», «کتاب‌خانه», "Ice cream", "Graham Bell".
-  If the natural Persian or English name has two words, choose a different answer.
-- "accepted" lists common alternative spellings/names a player might type (same language), always including the answer itself; every one of them is also a single word.
+- Keep answers short: one or two words is best.
+- "accepted" lists common alternative spellings/names a player might type (same language), always including the answer itself.
 - The explanation is 1–2 interesting sentences.
 - Answers must be known to a typical Iranian teenager or adult. Mix difficulty: 1 easy, 2 medium, 3 hard.
 
@@ -169,10 +170,8 @@ def validate(p, known_tags, master):
         if not str(L.get("answer", "")).strip() or not str(L.get("explanation", "")).strip():
             errs.append(f"{lang}: empty answer/explanation"); continue
         L["answer"] = str(L["answer"]).strip()
-        if not single_word(L["answer"]):
-            errs.append(f"{lang}: answer is not one word ({L['answer']})"); continue
         L["accepted"] = list(dict.fromkeys([L["answer"]] + [a.strip() for a in L.get("accepted", [])
-                                                           if isinstance(a, str) and single_word(a.strip())]))
+                                                           if isinstance(a, str) and a.strip()]))
         text = " ".join(clues + [L["explanation"], L["answer"]])
         if lang == "fa" and re.search("[يك]", text):
             L.update(json.loads(json.dumps(L).replace("ي", "ی").replace("ك", "ک")))
@@ -194,6 +193,59 @@ def validate(p, known_tags, master):
         if answer_tag(master, a) in known_tags:
             errs.append(f"duplicate answer"); break
     return errs
+
+
+ENRICH_SYSTEM = """You help a guessing game accept answers that players clearly know but type a little differently.
+For each puzzle you get its answer in Persian (fa) and English (en). Return, per language:
+- "parts": single words of the answer that ALONE clearly name the same thing.
+  For a person: their first name and their surname are both accepted (Thomas Edison → "Thomas", "Edison"; توماس ادیسون → «توماس», «ادیسون»).
+  For places/things: only a distinctive part (Niagara Falls → "Niagara"; آبشار نیاگارا → «نیاگارا»; Taj Mahal → "Taj Mahal" has no safe part → []).
+  NEVER a generic word that names something else too: Polar Bear → not "Bear", not "Polar"; خرس قطبی → []; نهنگ آبی → []; Red panda → [].
+- "misspellings": up to 6 common, natural misspellings or spelling variants real players type for the answer (and its parts)
+  in that language, e.g. ادیسون → «ادیثون», «ادیسن»; Edison → "Edisson", "Edisen". Real-looking typos only, never a different real thing.
+Return JSON: {"items":[{"key":"<key>","fa":{"parts":[],"misspellings":[]},"en":{"parts":[],"misspellings":[]}}]}"""
+
+ENRICH_VERSION = 1
+ENRICH_BATCH = 15
+
+
+def enrich_pass(state, master):
+    """Adds forgiving spellings to every upcoming puzzle (once). Same day/revision, new encryption;
+    decisions stay. Past puzzles and today's are left as they are."""
+    todo = sorted((e for e in current(state).values()
+                   if e["day"] > today_day() and e.get("enriched", 0) < ENRICH_VERSION), key=lambda e: e["day"])
+    done = 0
+    for i in range(0, len(todo), ENRICH_BATCH):
+        if out_of_time():
+            break
+        chunk = todo[i:i + ENRICH_BATCH]
+        plains = {f"{e['day']}:{e['rev']}": (e, pc.decrypt_entry(master, e)) for e in chunk}
+        ask_items = [{"key": k, "fa": p["content"]["fa"]["answer"], "en": p["content"]["en"]["answer"]}
+                     for k, (e, p) in plains.items()]
+        try:
+            res = ask([{"role": "system", "content": ENRICH_SYSTEM},
+                       {"role": "user", "content": json.dumps({"items": ask_items}, ensure_ascii=False)}], temperature=0.2)
+        except Exception as ex:
+            print("enrich failed:", ex); break
+        got = {str(it.get("key")): it for it in (res.get("items") or []) if isinstance(it, dict)}
+        for k, (e, p) in plains.items():
+            it = got.get(k)
+            if not it:
+                continue
+            for lang in ("fa", "en"):
+                L = p["content"][lang]
+                x = it.get(lang) or {}
+                parts = [w for w in (x.get("parts") or []) if isinstance(w, str) and len(norm(w)) >= 3]
+                miss = [w for w in (x.get("misspellings") or []) if isinstance(w, str)][:6]
+                L["accepted"] = variants.expand(lang, L.get("accepted") or [L["answer"]], parts, miss)
+            new = pc.encrypt_puzzle(master, e["day"], e["rev"], p)
+            e.update(n=new["n"], c=new["c"], enriched=ENRICH_VERSION)
+            done += 1
+        save_state(state)
+        print(f"enriched {done}/{len(todo)}")
+    if done and os.environ.get("GITHUB_ACTIONS") and not os.environ.get("DRY_RUN"):
+        subprocess.run(["bash", "pipeline/commit.sh", f"forgiving answers ({done})"])
+    return done
 
 
 def single_word(a):
@@ -268,6 +320,7 @@ def main():
     need = len([d for d in range(state["bundled_last_day"] + 1, target_last + 1) if d not in taken and d > today_day()])
     count = min(need, MAX_PER_RUN)
     print(f"today=day {today_day()}, stocked to day {max(taken)}, missing {need}, making {count}")
+    enrich_pass(state, master)
     if count > 0:
         def add(p):
             day = free_days(state, 1)[0]
