@@ -203,6 +203,7 @@ For each puzzle you get its answer in Persian (fa) and English (en). Return, per
 - "parts": single words of the answer that ALONE clearly name the same thing.
   For a person: their first name and their surname are both accepted (Thomas Edison → "Thomas", "Edison"; توماس ادیسون → «توماس», «ادیسون»).
   For places/things: only a distinctive part (Niagara Falls → "Niagara"; آبشار نیاگارا → «نیاگارا»; Taj Mahal → "Taj Mahal" has no safe part → []).
+  NEVER a word that alone means a different common thing (Silk Road → not "Silk"; X-ray → not "X"; یخچال طبیعی → not «یخچال» = fridge).
   NEVER a generic word that names something else too: Polar Bear → not "Bear", not "Polar"; خرس قطبی → []; نهنگ آبی → []; Red panda → [].
 - "misspellings": up to 6 common, natural misspellings or spelling variants real players type for the answer (and its parts)
   in that language, e.g. ادیسون → «ادیثون», «ادیسن»; Edison → "Edisson", "Edisen". Real-looking typos only, never a different real thing.
