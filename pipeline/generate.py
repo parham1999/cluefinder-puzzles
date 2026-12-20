@@ -125,6 +125,7 @@ Quality rules:
 - Every fact must be true and widely verifiable. No made-up numbers.
 - The answer (or an obvious form/translation of it) must NOT appear in any clue, in either language.
 - Clues are written in first person ("I …") like the examples, max ~140 characters each.
+- In Persian never use the hamza mark: write «مامور», «تاثیر», «موسسه», «پرونده», «اشیا» — not «مأمور», «تأثیر», «مؤسسه», «پروندهٔ», «اشیاء».
 - Persian must be natural, fluent, standard Persian (use ی and ک, not ي/ك; use half-space (ZWNJ) in «می‌», «ها», «ترین» etc.).
   It is NOT a word-by-word translation: write it as a native Persian writer would.
 - Keep answers short: one or two words is best.
@@ -170,6 +171,8 @@ def validate(p, known_tags, master):
         if not str(L.get("answer", "")).strip() or not str(L.get("explanation", "")).strip():
             errs.append(f"{lang}: empty answer/explanation"); continue
         L["answer"] = str(L["answer"]).strip()
+        if lang == "fa":
+            clean_fa(L)
         L["accepted"] = list(dict.fromkeys([L["answer"]] + [a.strip() for a in L.get("accepted", [])
                                                            if isinstance(a, str) and a.strip()]))
         text = " ".join(clues + [L["explanation"], L["answer"]])
@@ -248,6 +251,26 @@ def enrich_pass(state, master):
     return done
 
 
+def clean_pass(state, master):
+    """Removes hamza marks from the Persian text of every upcoming puzzle (once, no AI needed)."""
+    n = 0
+    for e in current(state).values():
+        if e["day"] <= today_day() or e.get("clean", 0) >= 1:
+            continue
+        p = pc.decrypt_entry(master, e)
+        before = json.dumps(p["content"]["fa"], ensure_ascii=False)
+        clean_fa(p["content"]["fa"])
+        if json.dumps(p["content"]["fa"], ensure_ascii=False) != before:
+            new = pc.encrypt_puzzle(master, e["day"], e["rev"], p)
+            e.update(n=new["n"], c=new["c"])
+            n += 1
+        e["clean"] = 1
+    save_state(state)
+    print(f"hamza removed in {n} puzzles")
+    if n and os.environ.get("GITHUB_ACTIONS") and not os.environ.get("DRY_RUN"):
+        subprocess.run(["bash", "pipeline/commit.sh", f"no hamza ({n})"])
+
+
 def single_word(a):
     """One word only: no space, no half-space (ZWNJ), no hyphen or other joiner."""
     return bool(a) and not re.search(r"[\s\u200c\u200d\u00a0\-‐–—_/.&']", a)
@@ -321,6 +344,7 @@ def main():
     count = min(need, MAX_PER_RUN)
     print(f"today=day {today_day()}, stocked to day {max(taken)}, missing {need}, making {count}")
     enrich_pass(state, master)
+    clean_pass(state, master)
     if count > 0:
         def add(p):
             day = free_days(state, 1)[0]

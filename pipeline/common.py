@@ -145,6 +145,24 @@ def words(s):
     return parts
 
 
+def no_hamza(text):
+    """Persian without hamza marks: مأمور → مامور, مؤسسه → موسسه, پروندهٔ → پرونده, اشیاء → اشیا.
+    (ئ as in «مسئله» / «رئیس» is a normal letter and is kept.)"""
+    if not isinstance(text, str):
+        return text
+    text = text.replace("أ", "ا").replace("إ", "ا").replace("ؤ", "و").replace("ۀ", "ه").replace("\u0654", "").replace("\u0655", "")
+    return re.sub(r"(?<=[\u0600-\u06FF])ء(?![\u0600-\u06FF])", "", text)   # word-final ء
+
+
+def clean_fa(L):
+    """Applies no_hamza to a Persian puzzle block (answer, accepted, clues, explanation)."""
+    for k in ("answer", "explanation"):
+        L[k] = no_hamza(L.get(k, ""))
+    L["clues"] = [no_hamza(c) for c in L.get("clues", [])]
+    L["accepted"] = list(dict.fromkeys(no_hamza(a) for a in L.get("accepted", [])))
+    return L
+
+
 def norm(s):
     return "".join(words(s))
 
